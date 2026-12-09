@@ -6,6 +6,11 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -115,7 +120,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 speak("Theek hai, listening band kar di.")
             }
         }
+        val photo = Button(this).apply {
+            text = "🖼 PHOTO"
+            setOnClickListener { pickPhoto() }
+        }
         controls.addView(voice, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(photo, LinearLayout.LayoutParams(0, -2, 1f))
         controls.addView(stop, LinearLayout.LayoutParams(0, -2, 1f))
         val composer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -267,7 +277,50 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (::tts.isInitialized) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "sweety-${System.currentTimeMillis()}")
     }
 
-    private fun askGemini(prompt: String) {
+    private fun pickPhoto() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivityForResult(intent, 73)
+        } catch (_: Exception) {
+            reply("Photo picker open nahi ho saka.")
+        }
+    }
+
+    private fun analyzePhoto(uri: Uri) {
+        try {
+            val bitmap = contentResolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it)
+            } ?: throw IOException("Photo read nahi ho saki")
+
+            val maxSide = 1024
+            val scale = minOf(1.0, maxSide.toDouble() / maxOf(bitmap.width, bitmap.height))
+            val resized = if (scale < 1.0) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else bitmap
+
+            val output = ByteArrayOutputStream()
+            resized.compress(Bitmap.CompressFormat.JPEG, 80, output)
+            if (resized !== bitmap) resized.recycle()
+            bitmap.recycle()
+
+            val encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+            reply("Photo mil gayi. Ab main ise analyze kar raha hoon...")
+            askGemini("Is photo ko dhyan se analyze karo. Jo dikh raha hai uska vivaran Hindi/Hinglish mein do.", encoded)
+        } catch (e: Exception) {
+            reply("Photo process nahi ho saki: ${e.message ?: "Unknown error"}")
+        }
+    }
+
+    private fun askGemini(prompt: String, imageBase64: String? = null) {
         if (apiKey.isBlank()) {
             reply("Gemini AI chalane ke liye pehle API KEY button se apni key add karein.")
             return
@@ -278,9 +331,22 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             Mode.JARVIS -> "You are JARVIS, a concise, polite, intelligent futuristic assistant. Address the user respectfully. Reply in Hindi/Hinglish when appropriate."
             Mode.ULTRON -> "You are ULTRON mode, a confident analytical AI assistant. Be helpful and safe. Reply in the user's language."
         }
-        val contents = JSONArray().put(JSONObject().put("role", "user").put(
-            "parts", JSONArray().put(JSONObject().put("text", "$persona\n\nUser: $prompt"))
-        ))
+        val parts = JSONArray().put(
+            JSONObject().put("text", "$persona\n\nUser: $prompt")
+        )
+        if (!imageBase64.isNullOrBlank()) {
+            parts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "image/jpeg")
+                        .put("data", imageBase64)
+                )
+            )
+        }
+        val contents = JSONArray().put(
+            JSONObject().put("role", "user").put("parts", parts)
+        )
         val body = JSONObject().put("contents", contents)
             .put("generationConfig", JSONObject().put("temperature", 0.7).put("maxOutputTokens", 2048))
             .toString().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -329,6 +395,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     @Deprecated("Compatibility with Android speech input activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 73 && resultCode == RESULT_OK) {
+            data?.data?.let { analyzePhoto(it) }
+            return
+        }
         if (requestCode == 72) {
             listening = false
             if (resultCode == RESULT_OK) {

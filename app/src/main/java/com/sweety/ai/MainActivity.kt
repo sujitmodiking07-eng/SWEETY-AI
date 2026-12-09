@@ -38,7 +38,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var modeLabel: TextView
     private lateinit var tts: TextToSpeech
     private val http = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build()
-    private val model = "gemini-2.5-flash"
+    private val model = "gemini-3.5-flash-lite"
 
     private val bg: Int get() = when(mode) {
         Mode.SWEETY -> 0xFF100D1C.toInt()
